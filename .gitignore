@@ -23,3 +23,7 @@ token.json
 # Windows
 Thumbs.db
 .DS_Store
+
+# Arquivos temporarios do agente
+temp/
+output/
