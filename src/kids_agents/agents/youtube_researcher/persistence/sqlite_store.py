@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import sqlite3
 from contextlib import contextmanager
 from importlib.resources import files
@@ -13,7 +14,7 @@ from uuid import uuid4
 from kids_agents.agents.youtube_researcher.collectors.base import CollectionResult
 from kids_agents.agents.youtube_researcher.schemas import ResearchQuery, ResearchReport
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 ANALYSIS_FORMULA_VERSION = "heuristic_v1"
 
 
@@ -62,7 +63,48 @@ class SQLiteHistoryStore:
                 if len(candidates) != 1:
                     raise RuntimeError(f"Esperada uma migração SQL para versão {version}; encontradas {len(candidates)}.")
                 sql = candidates[0].read_text(encoding="utf-8")
-                connection.executescript(sql)
+                for statement in sql.split(";"):
+                    statement = statement.strip()
+                    if not statement:
+                        continue
+                    column_add = re.fullmatch(
+                        r"ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)\s+(.+)",
+                        statement,
+                        flags=re.IGNORECASE | re.DOTALL,
+                    )
+                    if column_add:
+                        table_name, column_name, column_definition = column_add.groups()
+                        existing = {
+                            row["name"]
+                            for row in connection.execute(f"PRAGMA table_info({table_name})")
+                        }
+                        if column_name not in existing:
+                            connection.execute(
+                                f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_definition}"
+                            )
+                    else:
+                        unique_index = re.fullmatch(
+                            r"CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+ON\s+(\w+)\s*\(([^)]+)\)",
+                            statement,
+                            flags=re.IGNORECASE | re.DOTALL,
+                        )
+                        if unique_index:
+                            index_name, table_name, columns = unique_index.groups()
+                            desired_columns = tuple(part.strip() for part in columns.split(","))
+                            equivalent_exists = False
+                            for index in connection.execute(f"PRAGMA index_list({table_name})"):
+                                if index["unique"]:
+                                    index_columns = tuple(
+                                        row["name"]
+                                        for row in connection.execute(f"PRAGMA index_info({index['name']})")
+                                    )
+                                    if index_columns == desired_columns:
+                                        equivalent_exists = True
+                                        break
+                            if not equivalent_exists:
+                                connection.execute(statement)
+                        else:
+                            connection.execute(statement)
                 connection.execute("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)", (version, _iso(datetime.now(timezone.utc))))
 
     @staticmethod
@@ -83,12 +125,21 @@ class SQLiteHistoryStore:
             )
         return run_id
 
-    def fail_run(self, run_id: str, finished_at: datetime, error: str) -> None:
+    def fail_run(
+        self, run_id: str, finished_at: datetime, error: str,
+        collection: CollectionResult | None = None,
+    ) -> None:
         with self._connection() as connection:
-            connection.execute(
-                "UPDATE research_runs SET status='failed', finished_at=?, error_message=? WHERE run_id=? AND status='running'",
-                (_iso(finished_at), error[:1000], run_id),
-            )
+            if collection is None:
+                connection.execute(
+                    "UPDATE research_runs SET status='failed', finished_at=?, error_message=? WHERE run_id=? AND status='running'",
+                    (_iso(finished_at), error[:1000], run_id),
+                )
+            else:
+                connection.execute(
+                    "UPDATE research_runs SET status='failed', finished_at=?, error_message=?, search_calls_used=?, general_quota_used=?, cache_hits=?, cache_status=? WHERE run_id=? AND status='running'",
+                    (_iso(finished_at), error[:1000], collection.search_calls_used, collection.general_quota_used, collection.cache_hits, collection.cache_status, run_id),
+                )
 
     def complete_run(self, run_id: str, query: ResearchQuery, collection: CollectionResult, report: ResearchReport, finished_at: datetime) -> None:
         with self._connection() as connection:

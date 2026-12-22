@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 
 from kids_agents.agents.youtube_researcher.analyzers.base import BaseAnalyzer
-from kids_agents.agents.youtube_researcher.collectors.base import BaseCollector
+from kids_agents.agents.youtube_researcher.collectors.base import BaseCollector, CollectionResult
 from kids_agents.agents.youtube_researcher.reporters.base import BaseReporter
 from kids_agents.agents.youtube_researcher.schemas import ResearchQuery, ResearchReport
 from kids_agents.agents.youtube_researcher.persistence.history import AnalysisHistoryStore
@@ -77,9 +77,13 @@ class YouTubeResearcherPipeline:
             if self._history_store is not None else None
         )
 
+        collection: CollectionResult | None = None
+
         def mark_failed(exc: Exception) -> None:
             if self._history_store is not None and run_id is not None:
-                self._history_store.fail_run(run_id, datetime.now(timezone.utc), f"{type(exc).__name__}: {exc}")
+                self._history_store.fail_run(
+                    run_id, datetime.now(timezone.utc), f"{type(exc).__name__}: {exc}", collection
+                )
 
         try:
             collection = self._collector.collect(query)
