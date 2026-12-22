@@ -20,6 +20,11 @@ token.json
 # Logs
 *.log
 
+# SQLite research history and sidecar files
+data/youtube_research.db*
+data/cache/
+data/reports/
+
 # Windows
 Thumbs.db
 .DS_Store
